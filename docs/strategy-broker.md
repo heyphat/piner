@@ -418,7 +418,8 @@ the same getter sums the pot — see `docs/portfolio-semantics.md`.)
 
 `src/engine/strategy-metrics.ts` — a **pure reduction of the `StrategyReport`**
 (plus bar times / timeframe for annualization) computing the tearsheet family:
-**Sharpe, Sortino, annualized volatility, CAGR, Calmar, exposure %, expectancy,
+**Sharpe, Sortino, annualized volatility, arithmetic/geometric annualized
+return + volatility drag, CAGR, Calmar, exposure %, expectancy,
 R-multiple expectancy (+ its coverage count), max consecutive wins/losses,
 largest win/loss, avg bars per trade (plus
 winner/loser splits), the TV report ratios** (`avgWinLossRatio`,
@@ -457,8 +458,12 @@ profit; an even trade breaks both win and loss streaks. R-multiple expectancy =
 mean `profit / initialRisk` over ledger rows whose frozen planned-stop risk
 (§5) is a finite positive number — `null` with zero coverage (never 0, and
 never derived from hindsight values like MAE), with `rMultipleTradeCount`
-reporting how many rows qualified so hosts can display `n/N` coverage. No
-TradingView counterpart — a piner report extension.
+reporting how many rows qualified so hosts can display `n/N` coverage. The
+arithmetic/geometric annualized returns share Sharpe's finite per-bar return
+sample and are both **linearly** annualized, so volatility drag is their exact
+AM-GM gap (geometric — and the drag — go NaN when a return breaks the
+`r ≥ −1` domain; see `strategy-engine-math.md` §14). None of these have a
+TradingView counterpart — piner report extensions.
 
 ## 8. `strategy.risk.*` — risk-management rules
 

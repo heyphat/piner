@@ -48,6 +48,15 @@ export interface StrategyMetrics {
   sortino: number;
   /** Annualized return volatility, percent. */
   volatilityPercent: number;
+  /** Arithmetic mean of finite per-bar simple equity returns, linearly
+   *  annualized by periodsPerYear, percent. */
+  arithmeticReturnPercent: number;
+  /** Geometric mean of those same per-bar returns, linearly annualized by
+   *  periodsPerYear, percent. NaN when any gross return is negative (r < -1). */
+  geometricReturnPercent: number;
+  /** Exact annualized arithmetic-minus-geometric mean return, percentage
+   *  points. Nonnegative by AM-GM; NaN when geometric return is undefined. */
+  volatilityDragPercent: number;
   /** Compound annual growth rate, percent (real bar-time span when available). */
   cagrPercent: number;
   /** Calmar ratio: CAGR % / max drawdown % (the broker's intrabar-path drawdown). */
@@ -257,6 +266,35 @@ export function computeStrategyMetrics(
   const mean = n ? returns.reduce((s, r) => s + r, 0) / n : 0;
   const variance = n ? returns.reduce((s, r) => s + (r - mean) ** 2, 0) / n : 0;
   const std = Math.sqrt(variance);
+
+  // Arithmetic and geometric means use the exact same finite return sample.
+  // Both are linearly annualized so their difference remains the exact AM-GM
+  // volatility drag instead of mixing an arithmetic rate with compounded CAGR.
+  const arithmeticReturnPercent = mean * periodsPerYear * 100;
+  let geometricReturnPercent = 0;
+  let volatilityDragPercent = 0;
+  if (n > 0) {
+    let logGrowth = 0;
+    let totalLoss = false;
+    let geometricDefined = true;
+    for (const r of returns) {
+      if (r < -1) {
+        geometricDefined = false;
+        break;
+      }
+      if (r === -1) totalLoss = true;
+      else logGrowth += Math.log1p(r);
+    }
+    if (!geometricDefined) {
+      geometricReturnPercent = NaN;
+      volatilityDragPercent = NaN;
+    } else {
+      const geometricMean = totalLoss ? -1 : Math.expm1(logGrowth / n);
+      geometricReturnPercent = geometricMean * periodsPerYear * 100;
+      volatilityDragPercent = Math.max(0, (mean - geometricMean) * periodsPerYear * 100);
+    }
+  }
+
   const annualize = Math.sqrt(periodsPerYear);
   const rfPerPeriod = (opts.riskFreeRate ?? 0) / periodsPerYear;
   const excess = mean - rfPerPeriod;
@@ -358,6 +396,9 @@ export function computeStrategyMetrics(
     sharpe,
     sortino,
     volatilityPercent: std * annualize * 100,
+    arithmeticReturnPercent,
+    geometricReturnPercent,
+    volatilityDragPercent,
     cagrPercent,
     calmar,
     exposurePercent:

@@ -34,6 +34,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Frozen risk participates in the realtime rollback contract: a speculative
     tick's stop fill (and its R row) is fully discarded when the open bar's
     final shape doesn't confirm it.
+- **Annualized return decomposition** — `StrategyMetrics` also gains
+  `arithmeticReturnPercent` and `geometricReturnPercent` (both computed over
+  the exact same finite per-bar return sample as Sharpe and both **linearly**
+  annualized, not compounded) plus `volatilityDragPercent`, their exact AM-GM
+  gap (clamped ≥ 0). Geometric return and the drag are `NaN` when any per-bar
+  return falls below −100% (equity crossing zero between bars); a single
+  −100% bar yields a defined geometric mean of −1. No TradingView
+  counterparts. Like the R fields, these are required interface fields —
+  additive for readers, a type-level addition for hand-built
+  `StrategyMetrics` objects.
 
 ## [0.11.1]
 
