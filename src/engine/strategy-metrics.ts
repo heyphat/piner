@@ -48,6 +48,15 @@ export interface StrategyMetrics {
   sortino: number;
   /** Annualized return volatility, percent. */
   volatilityPercent: number;
+  /** Arithmetic mean of finite per-bar simple equity returns, linearly
+   *  annualized by periodsPerYear, percent. */
+  arithmeticReturnPercent: number;
+  /** Geometric mean of those same per-bar returns, linearly annualized by
+   *  periodsPerYear, percent. NaN when any gross return is negative (r < -1). */
+  geometricReturnPercent: number;
+  /** Exact annualized arithmetic-minus-geometric mean return, percentage
+   *  points. Nonnegative by AM-GM; NaN when geometric return is undefined. */
+  volatilityDragPercent: number;
   /** Compound annual growth rate, percent (real bar-time span when available). */
   cagrPercent: number;
   /** Calmar ratio: CAGR % / max drawdown % (the broker's intrabar-path drawdown). */
@@ -56,6 +65,11 @@ export interface StrategyMetrics {
   exposurePercent: number;
   /** Expectancy: mean closed-trade profit (TradingView's "avg trade"). */
   expectancy: number;
+  /** Mean net P&L / immutable initial risk across trades with a valid protective
+   *  stop. Null when no closed trade has initial-risk data. */
+  rMultipleExpectancy: number | null;
+  /** Closed-trade rows included in rMultipleExpectancy. */
+  rMultipleTradeCount: number;
   maxConsecutiveWins: number;
   maxConsecutiveLosses: number;
   /** Largest single-trade profit (≥ 0) and loss (≤ 0). */
@@ -252,6 +266,35 @@ export function computeStrategyMetrics(
   const mean = n ? returns.reduce((s, r) => s + r, 0) / n : 0;
   const variance = n ? returns.reduce((s, r) => s + (r - mean) ** 2, 0) / n : 0;
   const std = Math.sqrt(variance);
+
+  // Arithmetic and geometric means use the exact same finite return sample.
+  // Both are linearly annualized so their difference remains the exact AM-GM
+  // volatility drag instead of mixing an arithmetic rate with compounded CAGR.
+  const arithmeticReturnPercent = mean * periodsPerYear * 100;
+  let geometricReturnPercent = 0;
+  let volatilityDragPercent = 0;
+  if (n > 0) {
+    let logGrowth = 0;
+    let totalLoss = false;
+    let geometricDefined = true;
+    for (const r of returns) {
+      if (r < -1) {
+        geometricDefined = false;
+        break;
+      }
+      if (r === -1) totalLoss = true;
+      else logGrowth += Math.log1p(r);
+    }
+    if (!geometricDefined) {
+      geometricReturnPercent = NaN;
+      volatilityDragPercent = NaN;
+    } else {
+      const geometricMean = totalLoss ? -1 : Math.expm1(logGrowth / n);
+      geometricReturnPercent = geometricMean * periodsPerYear * 100;
+      volatilityDragPercent = Math.max(0, (mean - geometricMean) * periodsPerYear * 100);
+    }
+  }
+
   const annualize = Math.sqrt(periodsPerYear);
   const rfPerPeriod = (opts.riskFreeRate ?? 0) / periodsPerYear;
   const excess = mean - rfPerPeriod;
@@ -276,7 +319,9 @@ export function computeStrategyMetrics(
   // ── trade-ledger stats ─
   const trades = report.closedTrades;
   const expectancy = trades.length ? report.netProfit / trades.length : 0;
-  let maxConsecutiveWins = 0,
+  let rMultipleSum = 0,
+    rMultipleTradeCount = 0,
+    maxConsecutiveWins = 0,
     maxConsecutiveLosses = 0,
     winStreak = 0,
     lossStreak = 0,
@@ -290,6 +335,11 @@ export function computeStrategyMetrics(
     winBars = 0,
     lossBars = 0;
   for (const t of trades) {
+    const initialRisk = t.initialRisk;
+    if (typeof initialRisk === 'number' && Number.isFinite(initialRisk) && initialRisk > 0) {
+      rMultipleSum += t.profit / initialRisk;
+      rMultipleTradeCount++;
+    }
     const held = t.exitBar - t.entryBar;
     if (t.profit > 0) {
       winStreak++;
@@ -346,11 +396,16 @@ export function computeStrategyMetrics(
     sharpe,
     sortino,
     volatilityPercent: std * annualize * 100,
+    arithmeticReturnPercent,
+    geometricReturnPercent,
+    volatilityDragPercent,
     cagrPercent,
     calmar,
     exposurePercent:
       report.barsProcessed > 0 ? (report.barsInMarket / report.barsProcessed) * 100 : 0,
     expectancy,
+    rMultipleExpectancy: rMultipleTradeCount > 0 ? rMultipleSum / rMultipleTradeCount : null,
+    rMultipleTradeCount,
     maxConsecutiveWins,
     maxConsecutiveLosses,
     largestWin,

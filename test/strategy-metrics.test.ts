@@ -62,6 +62,32 @@ describe('computeStrategyMetrics — pure reductions', () => {
     // downside deviation over the one negative return = 0.1
     expect(m.sortino).toBeCloseTo(0.1 / 3 / 0.1, 9);
     expect(m.volatilityPercent).toBeCloseTo(9.428090415820634, 9);
+    const geometric = Math.cbrt(1.1 * 0.9 * 1.1) - 1;
+    expect(m.arithmeticReturnPercent).toBeCloseTo((0.1 / 3) * 100, 9);
+    expect(m.geometricReturnPercent).toBeCloseTo(geometric * 100, 9);
+    expect(m.volatilityDragPercent).toBeCloseTo((0.1 / 3 - geometric) * 100, 9);
+  });
+
+  it('geometric return (and drag) go NaN when a return breaks the r ≥ −1 domain', () => {
+    // 110 → −11 is a −110% bar (equity crossed zero): the geometric mean of
+    // gross returns is undefined; the arithmetic mean is not.
+    const m = computeStrategyMetrics(mkReport({ equityCurve: [100, 110, -11] }), {
+      periodsPerYear: 1,
+    });
+    expect(m.arithmeticReturnPercent).toBeCloseTo(((0.1 - 1.1) / 2) * 100, 9);
+    expect(m.geometricReturnPercent).toBeNaN();
+    expect(m.volatilityDragPercent).toBeNaN();
+  });
+
+  it('a single −100% bar keeps the geometric mean defined at exactly −1', () => {
+    // 100 → 0 is a total-loss bar (r === −1, gross return 0): geometric mean −1,
+    // not NaN; the following prev===0 bar is skipped as always.
+    const m = computeStrategyMetrics(mkReport({ equityCurve: [100, 0, 0] }), {
+      periodsPerYear: 1,
+    });
+    expect(m.arithmeticReturnPercent).toBeCloseTo(-100, 9);
+    expect(m.geometricReturnPercent).toBeCloseTo(-100, 9);
+    expect(m.volatilityDragPercent).toBe(0);
   });
 
   it('riskFreeRate subtracts from the mean return', () => {
@@ -227,6 +253,9 @@ describe('computeStrategyMetrics — pure reductions', () => {
     const empty = computeStrategyMetrics(mkReport({}));
     expect(empty.sharpe).toBe(0);
     expect(empty.sortino).toBe(0);
+    expect(empty.arithmeticReturnPercent).toBe(0);
+    expect(empty.geometricReturnPercent).toBe(0);
+    expect(empty.volatilityDragPercent).toBe(0);
     expect(empty.cagrPercent).toBe(0);
     expect(empty.calmar).toBe(0);
     expect(empty.exposurePercent).toBe(0);

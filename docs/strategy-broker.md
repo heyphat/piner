@@ -170,13 +170,13 @@ _N+1_:
 
 ## 3. Data model
 
-| Type                    | Role                                                                                                                                                                                                                                                                                                                                |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `StrategySettings`      | `strategy()` declaration args: `initialCapital`, sizing (`qtyType`: fixed / cash / percent_of_equity + `qtyValue`), commission (percent / cash_per_contract / cash_per_order), `pyramiding`, `slippage` (ticks), `processOrdersOnClose`.                                                                                            |
-| `Order` (private)       | One queued order: `id`, `dir` (+1/−1), optional `qty`, `kind` (`entry` \| `order` \| `close` \| `closeAll`), `otype` (`market` \| `limit` \| `stop` \| `stoplimit`), trigger `price`, stop-limit's resting `limit`, and the stop-limit `triggered` latch.                                                                           |
-| `ExitBracket` (private) | One `strategy.exit()` call: `id`, `fromEntry` (`''` = any id), `maxSeq` (call-time scope — only lots from orders submitted before the call are covered), qty cap, tick-denominated `profit`/`loss`, absolute `stop`/`limit`, trailing `trailPrice`/`trailPoints`/`trailOffset` + the ratcheting `trailStop`, and `filled` progress. |
-| `Lot` (private)         | One open entry: `id`, remaining unsigned `qty`, its own fill `price`, fill `bar`, and the carried entry-side commission `fee`. **The position is the list of lots**; `size` is the signed aggregate.                                                                                                                                |
-| `ClosedTrade`           | One ledger row per entry→exit pair: ids, direction, qty, both prices/bars, net `profit`, running `cumProfit`.                                                                                                                                                                                                                       |
+| Type                    | Role                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `StrategySettings`      | `strategy()` declaration args: `initialCapital`, sizing (`qtyType`: fixed / cash / percent_of_equity + `qtyValue`), commission (percent / cash_per_contract / cash_per_order), `pyramiding`, `slippage` (ticks), `processOrdersOnClose`.                                                                                                                                                                                                             |
+| `Order` (private)       | One queued order: `id`, `dir` (+1/−1), optional `qty`, `kind` (`entry` \| `order` \| `close` \| `closeAll`), `otype` (`market` \| `limit` \| `stop` \| `stoplimit`), trigger `price`, stop-limit's resting `limit`, and the stop-limit `triggered` latch.                                                                                                                                                                                            |
+| `ExitBracket` (private) | One `strategy.exit()` call: `id`, `fromEntry` (`''` = any id), `maxSeq` (call-time scope — only lots from orders submitted before the call are covered), qty cap, tick-denominated `profit`/`loss`, absolute `stop`/`limit`, trailing `trailPrice`/`trailPoints`/`trailOffset` + the ratcheting `trailStop`, `filled` progress, and `initialRiskByLot` (per-lot planned-stop risk, frozen at first observation and carried across same-id re-calls). |
+| `Lot` (private)         | One open entry: `id`, remaining unsigned `qty`, its own fill `price`, fill `bar`, the carried entry-side commission `fee`, and `initialRiskPerUnit` (set only once a protective stop covered the whole remaining lot — the denominator a later market/forced close inherits). **The position is the list of lots**; `size` is the signed aggregate.                                                                                                  |
+| `ClosedTrade`           | One ledger row per entry→exit pair: ids, direction, qty, both prices/bars, net `profit`, running `cumProfit`, and the planned-risk pair `initialRisk`/`rMultiple` (`null` when the entry lot never had a valid protective stop).                                                                                                                                                                                                                     |
 
 **Why lots?** TradingView books one trade row per _entry_, closes FIFO, and
 measures per-entry exit levels (`profit`/`loss` ticks) from each entry's own
@@ -303,6 +303,20 @@ dir·profit·mintick`. Absolute `stop`/`limit` prices are shared across lots.
   (`filled` accumulates). A bracket is _spent_ once it has filled its cap or
   exhausted its eligible lots; one with no matching lots yet (its `from_entry`
   hasn't filled) stays armed and waits for the entry.
+- **Initial risk freezes at the first protective stop.** On the first fill pass
+  where a bracket's resolved `stop`/`loss` level is executable for a reserved
+  lot, the planned per-unit loss `dir·(lot.price − stopPx)` is frozen into
+  `initialRiskByLot[lot.orderSeq]` — **intent, not outcome**: measured before
+  gap/slippage adjustments, kept across same-id re-calls (moving a stop never
+  rewrites R), and only a positive distance qualifies (a stop at/beyond
+  breakeven freezes nothing). When the stop covers the _whole remaining lot_,
+  the value is also stamped onto `lot.initialRiskPerUnit` so a later market or
+  forced close still reports the trade's planned risk; a **partial** stop
+  passes its risk only to the rows it actually closes. Trailing exits never
+  define initial risk (they pass along a previously frozen fixed-stop value).
+  Rows book `initialRisk = perUnit × take` and `rMultiple = profit /
+initialRisk` (`closeLot`); both roll back with the bracket/lot snapshots on
+  speculative realtime ticks (§10).
 
 ### Trailing stops (`trail_price` / `trail_points` + `trail_offset`)
 
@@ -394,7 +408,9 @@ the same getter sums the pot — see `docs/portfolio-semantics.md`.)
   `StrategyReport`: initial capital, PnL aggregates, win/loss/even counts, max
   drawdown and max run-up (+%), `totalCommission` (both sides, TradingView's
   "Commission Paid"), the trade list (each row carries fill times, its
-  commission, and its trade-life run-up/drawdown), the equity curve, and the exposure counters
+  commission, its trade-life run-up/drawdown, and its planned
+  `initialRisk`/`rMultiple` when a protective stop covered the entry — §5), the
+  equity curve, and the exposure counters
   (`barsProcessed` / `barsInMarket` — a bar is _in market_ when a position is
   open after its `onBar` fill pass).
 
@@ -402,8 +418,10 @@ the same getter sums the pot — see `docs/portfolio-semantics.md`.)
 
 `src/engine/strategy-metrics.ts` — a **pure reduction of the `StrategyReport`**
 (plus bar times / timeframe for annualization) computing the tearsheet family:
-**Sharpe, Sortino, annualized volatility, CAGR, Calmar, exposure %, expectancy,
-max consecutive wins/losses, largest win/loss, avg bars per trade (plus
+**Sharpe, Sortino, annualized volatility, arithmetic/geometric annualized
+return + volatility drag, CAGR, Calmar, exposure %, expectancy,
+R-multiple expectancy (+ its coverage count), max consecutive wins/losses,
+largest win/loss, avg bars per trade (plus
 winner/loser splits), the TV report ratios** (`avgWinLossRatio`,
 largest-win/loss as % of gross profit/loss, net profit as % of largest loss,
 return on initial capital, max run-up/drawdown as % of initial capital), **the
@@ -436,7 +454,16 @@ idle bars inflates Sharpe); Sortino's downside deviation is the RMS of negative
 returns over the downside count, `Infinity` when there's no downside and the
 mean is positive; CAGR prefers the real bar-time span; Calmar = CAGR % / the
 broker's intrabar-path `maxDrawdownPercent`; expectancy = mean closed-trade
-profit; an even trade breaks both win and loss streaks.
+profit; an even trade breaks both win and loss streaks. R-multiple expectancy =
+mean `profit / initialRisk` over ledger rows whose frozen planned-stop risk
+(§5) is a finite positive number — `null` with zero coverage (never 0, and
+never derived from hindsight values like MAE), with `rMultipleTradeCount`
+reporting how many rows qualified so hosts can display `n/N` coverage. The
+arithmetic/geometric annualized returns share Sharpe's finite per-bar return
+sample and are both **linearly** annualized, so volatility drag is their exact
+AM-GM gap (geometric — and the drag — go NaN when a return breaks the
+`r ≥ −1` domain; see `strategy-engine-math.md` §14). None of these have a
+TradingView counterpart — piner report extensions.
 
 ## 8. `strategy.risk.*` — risk-management rules
 
@@ -644,6 +671,7 @@ Backend routing specifics (`emit.ts` / `interpreter.ts`, kept mirror-identical):
 | `test/strategy-risk.test.ts`                  | all six risk rules (behavioral, multi-day feeds), most-restrictive merging, speculative-tick halt rollback, indicator inertness                                                                                                                                                                                                                                                                                                                                                                                       |
 | `test/strategy-margin.test.ts`                | margin header parsing, order gating (reject-not-reduce, pyramiding, percent_of_equity), full/partial 4× margin calls, short-at-default liquidation, liquidation price, bracket survival, speculative-tick rollback                                                                                                                                                                                                                                                                                                    |
 | `test/strategy-metrics.test.ts`               | derived metrics: hand-computed Sharpe/Sortino/volatility/CAGR/Calmar, annualization resolution, exposure counters, streaks, report backward-compat, two-backend metric equality                                                                                                                                                                                                                                                                                                                                       |
+| `test/strategy-r-multiple.test.ts`            | initial-risk freezing (first stop wins, moved stops ignored, `loss=` tick anchoring, breakeven excluded), lot-wide vs partial-stop denominators, quantity proration, trailing-only null, `rMultipleExpectancy`/`rMultipleTradeCount` aggregation + exclusion rules, speculative-tick rollback of R rows                                                                                                                                                                                                               |
 | `test/calc-on-order-fills.test.ts`            | the path-point model: 4-executions-per-bar doc demo, same-bar bracket exits, `var` rollback vs `varip` persistence, barstate matrix, final-execution plots, pyramiding fill cascade, per-pass risk cap (+ pinned multi-fill-per-pass timing), directional stop-limits, POC re-execution, chronological account marks (late entry/reversal extremes, shared-account folding both backends, history→realtime), exposure-interval margin (late add, deficiency-before-exit, reversal isolation), in-bar equity-risk halt |
 | `test/calc-on-order-fills-tv-parity.test.ts`  | TV ground truth, network-free: replays the time-anchored probe over a bar snapshot and asserts all 55 trades fill-for-fill AND all 110 per-trade favorable/adverse excursion values against the exported List of Trades, on both backends                                                                                                                                                                                                                                                                             |
 | `test/cross-check.test.ts` / `parity.test.ts` | two-backend identical outputs incl. strategy scripts                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

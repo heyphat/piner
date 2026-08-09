@@ -197,6 +197,9 @@ interface ExitBracket {
    *  identical user params keeps the original birth (the idiomatic
    *  exit-on-every-execution pattern must not reset the continuity window). */
   born?: number;
+  /** First fixed-stop risk observed for each covered entry lot. Kept across
+   *  same-id bracket updates so moving a partial stop cannot rewrite R. */
+  initialRiskByLot?: Record<number, number>;
 }
 
 /** One open entry: `strategy.entry`/`order` fills append these; closes consume them FIFO. */
@@ -215,6 +218,9 @@ interface Lot {
   // its own qty. Serve max_runup / max_drawdown (+_percent).
   maxFavMove: number;
   maxAdvMove: number;
+  /** First valid protective stop distance from this lot's fill, in price units
+   *  per contract. Frozen once observed; later stop movement cannot rewrite R. */
+  initialRiskPerUnit?: number;
 }
 
 export interface ClosedTrade {
@@ -235,6 +241,11 @@ export interface ClosedTrade {
   /** Trade-life intrabar extremes for this row's quantity (money, ≥ 0). */
   maxRunup: number;
   maxDrawdown: number;
+  /** Planned loss at the first valid protective stop, prorated to this row.
+   *  Null when no fixed initial stop/loss applied to the entry lot. */
+  initialRisk?: number | null;
+  /** Net trade profit divided by initialRisk; null when risk is unavailable. */
+  rMultiple?: number | null;
   /** Set on portfolio-merged ledgers only: which sleeve produced this row. */
   symbol?: string;
 }
@@ -819,6 +830,7 @@ export class StrategyBroker {
     if (i >= 0) {
       const prev = this.exits[i];
       bracket.trailStop = prev.trailStop; // keep the trailing ratchet
+      bracket.initialRiskByLot = prev.initialRiskByLot; // initial R never follows stop updates
       // coof: an unchanged re-call (the exit-on-every-execution idiom) keeps the
       // original birth — resetting it would strip the bracket's continuity window.
       const same =
@@ -1548,21 +1560,25 @@ export class StrategyBroker {
     const unreserved = new Map<Lot, number>();
     for (const lt of this.entryLots) unreserved.set(lt, lt.qty);
     const allot = new Map<ExitBracket, number>();
+    const reservations = new Map<ExitBracket, Map<Lot, number>>();
     for (const ex of this.exits) {
       const isElig = eligible(ex);
       let want = ex.qty != null ? Math.max(0, ex.qty - (ex.filled ?? 0)) : Infinity;
       let granted = 0;
+      const reserved = new Map<Lot, number>();
       for (const lt of this.entryLots) {
         if (want <= 0) break;
         if (!isElig(lt)) continue;
         const take = Math.min(unreserved.get(lt) ?? 0, want);
         if (take > 0) {
           unreserved.set(lt, (unreserved.get(lt) ?? 0) - take);
+          reserved.set(lt, take);
           granted += take;
           want -= take;
         }
       }
       allot.set(ex, granted);
+      reservations.set(ex, reserved);
     }
     const keep: ExitBracket[] = [];
     for (const ex of this.exits) {
@@ -1576,7 +1592,13 @@ export class StrategyBroker {
       const dir = sign(this.size);
       const isElig = eligible(ex);
       let remaining = allot.get(ex) ?? 0;
-      const book = (lot: Lot, take: number, px: number, fee?: number) => {
+      const book = (
+        lot: Lot,
+        take: number,
+        px: number,
+        fee?: number,
+        initialRiskPerUnit?: number,
+      ) => {
         if (this.coofActive) {
           // This trigger is executable, so finalize the old lot/exposure at its
           // actual fill price before any close can erase a deficiency.
@@ -1588,7 +1610,7 @@ export class StrategyBroker {
         const actual = Math.min(take, lot.qty, remaining);
         if (actual <= 0) return 0;
         const actualFee = fee == null ? undefined : fee * (actual / take);
-        this.closeLot(lot, actual, px, actualFee);
+        this.closeLot(lot, actual, px, actualFee, initialRiskPerUnit);
         ex.filled = (ex.filled ?? 0) + actual;
         remaining -= actual;
         this.riskDayFills++; // each lot's exit is its own order (risk fill counting)
@@ -1619,14 +1641,36 @@ export class StrategyBroker {
           dir === DIR_SHORT,
         );
         const take = Math.min(lot.qty, remaining);
+        const reserved = reservations.get(ex)?.get(lot) ?? 0;
+        const riskByLot = (ex.initialRiskByLot ??= {});
+        let initialRiskPerUnit = riskByLot[lot.orderSeq];
+        if (reserved > 0 && initialRiskPerUnit == null && stopPx != null) {
+          const candidate = dir * (lot.price - stopPx);
+          if (Number.isFinite(candidate) && candidate > 0) {
+            // Initial risk is intent, not outcome: freeze the first executable
+            // protective stop before gap/slippage and never follow later moves.
+            initialRiskPerUnit = candidate;
+            riskByLot[lot.orderSeq] = candidate;
+          }
+        }
+        if (
+          initialRiskPerUnit != null &&
+          lot.initialRiskPerUnit == null &&
+          reserved >= lot.qty - 1e-9
+        ) {
+          // Only a stop covering the whole remaining lot can safely survive a
+          // later market/forced close as a lot-wide denominator. Partial stops
+          // pass their risk directly to rows they actually close.
+          lot.initialRiskPerUnit = initialRiskPerUnit;
+        }
         // open-gap fills happen on the tick's first price and pre-empt the intrabar path;
         // a gap through the level fills at the open (stop: worse + slippage, limit: better)
         if (stopPx != null && (dir === DIR_LONG ? o <= stopPx : o >= stopPx)) {
-          book(lot, take, o - dir * slip);
+          book(lot, take, o - dir * slip, undefined, initialRiskPerUnit);
           continue;
         }
         if (limitPx != null && (dir === DIR_LONG ? o >= limitPx : o <= limitPx)) {
-          book(lot, take, o);
+          book(lot, take, o, undefined, initialRiskPerUnit);
           continue;
         }
         const stopHit = stopPx != null && (dir === DIR_LONG ? l <= stopPx : h >= stopPx);
@@ -1634,10 +1678,10 @@ export class StrategyBroker {
         // for a long the stop sits on the low side, the limit on the high side (short: swapped)
         const stopFirst = dir === DIR_LONG ? !highFirst : highFirst;
         if (stopHit && (stopFirst || !limitHit)) {
-          book(lot, take, stopPx! - dir * slip);
+          book(lot, take, stopPx! - dir * slip, undefined, initialRiskPerUnit);
           continue;
         }
-        if (limitHit) book(lot, take, limitPx!);
+        if (limitHit) book(lot, take, limitPx!, undefined, initialRiskPerUnit);
       }
       // trailing stop (position-aggregate): arm at trail_price (or entry ± trail_points·tick),
       // ratchet trail_offset ticks behind the favorable extreme, fill where the path crosses it.
@@ -1659,7 +1703,13 @@ export class StrategyBroker {
             // one stop order → one order-level fee, pro-rated
             if (remaining <= 0) break;
             const take = Math.min(lot.qty, remaining);
-            book(lot, take, px, this.commission(group, px) * (take / group));
+            book(
+              lot,
+              take,
+              px,
+              this.commission(group, px) * (take / group),
+              ex.initialRiskByLot?.[lot.orderSeq],
+            );
           }
         }
       }
@@ -1986,11 +2036,16 @@ export class StrategyBroker {
     take: number,
     price: number,
     exitFee = this.commission(take, price),
+    rowInitialRiskPerUnit?: number,
   ): void {
     const dir = sign(this.size);
     const entryFee = lot.fee * (take / lot.qty);
     lot.fee -= entryFee;
     const profit = dir * (price - lot.price) * take - exitFee - entryFee;
+    const initialRiskPerUnit = lot.initialRiskPerUnit ?? rowInitialRiskPerUnit;
+    const initialRisk =
+      initialRiskPerUnit != null && initialRiskPerUnit > 0 ? initialRiskPerUnit * take : null;
+    const rMultiple = initialRisk != null ? profit / initialRisk : null;
     this.realized += profit + entryFee;
     this.totalCommission += exitFee;
     if (profit > 0) {
@@ -2015,6 +2070,8 @@ export class StrategyBroker {
       commission: entryFee + exitFee,
       maxRunup: lot.maxFavMove * take,
       maxDrawdown: lot.maxAdvMove * take,
+      initialRisk,
+      rMultiple,
     });
     lot.qty -= take;
     if (lot.qty <= 1e-9) this.entryLots.splice(this.entryLots.indexOf(lot), 1);
