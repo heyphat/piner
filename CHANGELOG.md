@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0]
+
+### Added
+
+- **R-multiple trade analytics** — planned-risk-normalized performance for
+  hosts (a piner report extension, not a Pine builtin: TradingView's Strategy
+  Tester has no equivalent).
+  - The broker freezes each entry lot's **initial risk** at the first
+    executable protective stop covering it (`strategy.exit` `stop=` or
+    `loss=`), measured from the lot's fill price to the planned stop level —
+    before gap/slippage fill adjustments. Initial risk is intent, not outcome:
+    later stop moves, bracket re-submissions, and trailing ratchets never
+    rewrite it, and the eventual fill price doesn't either.
+  - Each `ClosedTrade` row gains `initialRisk` (the planned loss at that stop,
+    prorated to the row's quantity; `null` when the entry lot never had a valid
+    protective stop) and `rMultiple` (net row profit / `initialRisk`; `null`
+    without risk data). Rows closed by market or forced closes inherit a
+    lot-wide denominator only when a stop covered the whole remaining lot —
+    partial stops risk only the rows they actually close. Trailing-only exits
+    and stops at/beyond breakeven define no initial risk.
+  - `StrategyMetrics` gains `rMultipleExpectancy` (mean `rMultiple` over rows
+    with valid risk data; `null` when no row has any — never derived from
+    hindsight values like max drawdown) and `rMultipleTradeCount` (rows
+    included — surface it as `n/N` coverage so the selection is visible).
+    Both new fields are required on the interface: additive for everyone who
+    reads engine output, a type-level addition for code that constructs
+    `StrategyMetrics` objects by hand.
+  - Frozen risk participates in the realtime rollback contract: a speculative
+    tick's stop fill (and its R row) is fully discarded when the open bar's
+    final shape doesn't confirm it.
+
 ## [0.11.1]
 
 ### Changed
@@ -601,6 +632,7 @@ Initial release: clean-room Pine Script v6 engine. `compile(src)` lexes → pars
 → analyzes → emits JS and an interpreter oracle, cross-checked for identical
 output. Real indicators (SMA/EMA cross, RSI, Bollinger, ATR, …) run end-to-end.
 
+[0.12.0]: https://github.com/heyphat/piner/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/heyphat/piner/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/heyphat/piner/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/heyphat/piner/compare/v0.9.0...v0.10.0

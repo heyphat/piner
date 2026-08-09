@@ -757,55 +757,59 @@ Notes: `max_drawdown` uses the **strategy-wide** peak-to-trough (§10), not the 
 
 ## 14. Derived performance metrics
 
-`computeStrategyMetrics(report, opts)` (`strategy-metrics.ts:228`) is a **pure**, deterministic reduction — no clock, no I/O, no market-calendar assumptions. Constants: `MS_PER_YEAR = 365.25*24*60*60*1000` (`strategy-metrics.ts:24`), `MS_PER_DAY = 24*60*60*1000` (`strategy-metrics.ts:140`). Returns are **per-bar simple returns of the equity curve INCLUDING flat bars** (dropping idle bars inflates Sharpe). This per-bar convention (with `riskFreeRate` default 0) is an intentional deviation from TradingView's monthly-return / 2%-RFR basis — see §16.
+`computeStrategyMetrics(report, opts)` (`strategy-metrics.ts:233`) is a **pure**, deterministic reduction — no clock, no I/O, no market-calendar assumptions. Constants: `MS_PER_YEAR = 365.25*24*60*60*1000` (`strategy-metrics.ts:24`), `MS_PER_DAY = 24*60*60*1000` (`strategy-metrics.ts:145`). Returns are **per-bar simple returns of the equity curve INCLUDING flat bars** (dropping idle bars inflates Sharpe). This per-bar convention (with `riskFreeRate` default 0) is an intentional deviation from TradingView's monthly-return / 2%-RFR basis — see §16.
 
-**Preprocessing.** `finitePoints` (`strategy-metrics.ts:116-130`) compacts the sparse curve, keeping index-aligned `equity[]`/`time[]` (missing time → NaN, equity kept). `spanYears` (`strategy-metrics.ts:133-138`) = `(last-first)/MS_PER_YEAR`, `NaN` unless finite `first`, finite `last`, and `last > first` strictly.
+**Preprocessing.** `finitePoints` (`strategy-metrics.ts:121-135`) compacts the sparse curve, keeping index-aligned `equity[]`/`time[]` (missing time → NaN, equity kept). `spanYears` (`strategy-metrics.ts:138-143`) = `(last-first)/MS_PER_YEAR`, `NaN` unless finite `first`, finite `last`, and `last > first` strictly.
 
 **Annualization — four-tier fallback**, each guarded `!(periodsPerYear > 0)` (catches NaN/0/negative):
 
 | Tier           | Formula                                    | Code                      |
 | -------------- | ------------------------------------------ | ------------------------- |
-| host override  | `opts.periodsPerYear`                      | `strategy-metrics.ts:236` |
-| empirical      | `(equity.length - 1) / years`              | `strategy-metrics.ts:238` |
-| 24/7 timeframe | `(365.25 * 86400) / opts.timeframeSeconds` | `strategy-metrics.ts:240` |
-| default        | `252`                                      | `strategy-metrics.ts:241` |
+| host override  | `opts.periodsPerYear`                      | `strategy-metrics.ts:241` |
+| empirical      | `(equity.length - 1) / years`              | `strategy-metrics.ts:243` |
+| 24/7 timeframe | `(365.25 * 86400) / opts.timeframeSeconds` | `strategy-metrics.ts:245` |
+| default        | `252`                                      | `strategy-metrics.ts:246` |
 
-**Return stats** (`strategy-metrics.ts:244-257`): `r = (equity[i]-equity[i-1])/equity[i-1]` (skip `prev===0` and non-finite `r`); `mean` (0 on empty); **population** `variance` (÷n); `std = √variance`; `annualize = √periodsPerYear`; `rfPerPeriod = (opts.riskFreeRate ?? 0)/periodsPerYear`; `excess = mean - rfPerPeriod`.
+**Return stats** (`strategy-metrics.ts:249-262`): `r = (equity[i]-equity[i-1])/equity[i-1]` (skip `prev===0` and non-finite `r`); `mean` (0 on empty); **population** `variance` (÷n); `std = √variance`; `annualize = √periodsPerYear`; `rfPerPeriod = (opts.riskFreeRate ?? 0)/periodsPerYear`; `excess = mean - rfPerPeriod`.
 
-| Metric                      | Formula                                                                | Guard                                             | Code                      |
-| --------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------- | ------------------------- |
-| Sharpe                      | `(excess/std) * annualize`                                             | `std>0` else 0                                    | `strategy-metrics.ts:259` |
-| downside dev                | `√(Σ_{r<0} r² / count(r<0))`                                           | 0 if no downside                                  | `strategy-metrics.ts:261` |
-| Sortino                     | `(excess/downsideDev) * annualize`                                     | `downsideDev==0`: `Infinity` if `excess>0` else 0 | `strategy-metrics.ts:264` |
-| cagrYears                   | `years>0 ? years : equity.length>1 ? equity.length/periodsPerYear : 0` | —                                                 | `strategy-metrics.ts:269` |
-| CAGR %                      | `(pow(final/initial, 1/cagrYears) - 1) * 100`                          | `cagrYears>0 && initial>0 && final>0` else 0      | `strategy-metrics.ts:270` |
-| Calmar                      | `cagrPercent / report.maxDrawdownPercent`                              | `maxDrawdownPercent>0` else 0                     | `strategy-metrics.ts:274` |
-| expectancy (TV "avg trade") | `report.netProfit / trades.length`                                     | empty → 0                                         | `strategy-metrics.ts:278` |
-| avgWin / avgLoss            | `winSum/winCount` / `lossSum/lossCount` (loss = positive magnitude)    | count>0 else 0                                    | `strategy-metrics.ts:316` |
-| avgBarsInTrade              | `barsHeld / trades.length`                                             | `trades.length>0` else 0                          | `strategy-metrics.ts:358` |
-| avgBarsInWinners            | `winBars / winCount`                                                   | `winCount>0` else 0                               | `strategy-metrics.ts:359` |
-| avgBarsInLosers             | `lossBars / lossCount`                                                 | `lossCount>0` else 0                              | `strategy-metrics.ts:360` |
-| avgWinLossRatio             | `avgWin / avgLoss`                                                     | `avgLoss>0` else 0                                | `strategy-metrics.ts:361` |
-| volatility %                | `std * annualize * 100`                                                | —                                                 | `strategy-metrics.ts:348` |
-| exposure %                  | `(barsInMarket/barsProcessed)*100`                                     | `barsProcessed>0` else 0                          | `strategy-metrics.ts:351` |
-| largestWin % of grossProfit | `(largestWin/grossProfit)*100`                                         | `grossProfit>0` else 0                            | `strategy-metrics.ts:362` |
-| largestLoss % of grossLoss  | `(-largestLoss/grossLoss)*100`                                         | `grossLoss>0` else 0                              | `strategy-metrics.ts:364` |
-| netProfit % of largestLoss  | `(netProfit / -largestLoss)*100`                                       | `largestLoss<0` else 0                            | `strategy-metrics.ts:366` |
-| returnOnInitialCapital %    | `(netProfit/initial)*100`                                              | `initial>0` else 0                                | `strategy-metrics.ts:367` |
-| maxRunup % of initial       | `((report.maxRunup ?? 0)/initial)*100`                                 | `initial>0` else 0                                | `strategy-metrics.ts:372` |
-| maxDrawdown % of initial    | `(report.maxDrawdown/initial)*100`                                     | `initial>0` else 0                                | `strategy-metrics.ts:373` |
+| Metric                      | Formula                                                                       | Guard                                             | Code                              |
+| --------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------- | --------------------------------- |
+| Sharpe                      | `(excess/std) * annualize`                                                    | `std>0` else 0                                    | `strategy-metrics.ts:264`         |
+| downside dev                | `√(Σ_{r<0} r² / count(r<0))`                                                  | 0 if no downside                                  | `strategy-metrics.ts:266`         |
+| Sortino                     | `(excess/downsideDev) * annualize`                                            | `downsideDev==0`: `Infinity` if `excess>0` else 0 | `strategy-metrics.ts:269`         |
+| cagrYears                   | `years>0 ? years : equity.length>1 ? equity.length/periodsPerYear : 0`        | —                                                 | `strategy-metrics.ts:274`         |
+| CAGR %                      | `(pow(final/initial, 1/cagrYears) - 1) * 100`                                 | `cagrYears>0 && initial>0 && final>0` else 0      | `strategy-metrics.ts:275`         |
+| Calmar                      | `cagrPercent / report.maxDrawdownPercent`                                     | `maxDrawdownPercent>0` else 0                     | `strategy-metrics.ts:279`         |
+| expectancy (TV "avg trade") | `report.netProfit / trades.length`                                            | empty → 0                                         | `strategy-metrics.ts:283`         |
+| R-multiple expectancy       | `Σ(t.profit / t.initialRisk) / count` over rows with finite `initialRisk > 0` | no covered rows → `null` (never 0)                | `strategy-metrics.ts:299-304,380` |
+| rMultipleTradeCount         | rows included in the R mean (coverage numerator for `n/N` displays)           | —                                                 | `strategy-metrics.ts:381`         |
+| avgWin / avgLoss            | `winSum/winCount` / `lossSum/lossCount` (loss = positive magnitude)           | count>0 else 0                                    | `strategy-metrics.ts:328`         |
+| avgBarsInTrade              | `barsHeld / trades.length`                                                    | `trades.length>0` else 0                          | `strategy-metrics.ts:372`         |
+| avgBarsInWinners            | `winBars / winCount`                                                          | `winCount>0` else 0                               | `strategy-metrics.ts:373`         |
+| avgBarsInLosers             | `lossBars / lossCount`                                                        | `lossCount>0` else 0                              | `strategy-metrics.ts:374`         |
+| avgWinLossRatio             | `avgWin / avgLoss`                                                            | `avgLoss>0` else 0                                | `strategy-metrics.ts:375`         |
+| volatility %                | `std * annualize * 100`                                                       | —                                                 | `strategy-metrics.ts:360`         |
+| exposure %                  | `(barsInMarket/barsProcessed)*100`                                            | `barsProcessed>0` else 0                          | `strategy-metrics.ts:363`         |
+| largestWin % of grossProfit | `(largestWin/grossProfit)*100`                                                | `grossProfit>0` else 0                            | `strategy-metrics.ts:376`         |
+| largestLoss % of grossLoss  | `(-largestLoss/grossLoss)*100`                                                | `grossLoss>0` else 0                              | `strategy-metrics.ts:378`         |
+| netProfit % of largestLoss  | `(netProfit / -largestLoss)*100`                                              | `largestLoss<0` else 0                            | `strategy-metrics.ts:380`         |
+| returnOnInitialCapital %    | `(netProfit/initial)*100`                                                     | `initial>0` else 0                                | `strategy-metrics.ts:381`         |
+| maxRunup % of initial       | `((report.maxRunup ?? 0)/initial)*100`                                        | `initial>0` else 0                                | `strategy-metrics.ts:386`         |
+| maxDrawdown % of initial    | `(report.maxDrawdown/initial)*100`                                            | `initial>0` else 0                                | `strategy-metrics.ts:387`         |
 
-`avgBarsInTrade`/`avgBarsInWinners`/`avgBarsInLosers` are TV's "Avg # bars in trades / winning trades / losing trades" (interface `strategy-metrics.ts:64-69`).
+`avgBarsInTrade`/`avgBarsInWinners`/`avgBarsInLosers` are TV's "Avg # bars in trades / winning trades / losing trades" (interface `strategy-metrics.ts:69-74`).
 
-**Trade-ledger loop** (`strategy-metrics.ts:292-315`), `held = t.exitBar - t.entryBar`: win/loss branches accumulate streaks, counts, sums, and bars; **an even (`profit===0`) trade resets BOTH streaks** and counts toward neither bucket; `maxConsecutiveWins`/`Losses` track running maxima; `largestWin` starts 0 and only rises (≥0), `largestLoss` starts 0 and only falls (≤0). The bar accumulators feed the avg-bars metrics: `barsHeld += held` every trade (`:314`), `winBars += held` on a winner (`:299`), `lossBars += held` on a loser (`:305`).
+**Trade-ledger loop** (`strategy-metrics.ts:299-327`), `held = t.exitBar - t.entryBar`: win/loss branches accumulate streaks, counts, sums, and bars; **an even (`profit===0`) trade resets BOTH streaks** and counts toward neither bucket; `maxConsecutiveWins`/`Losses` track running maxima; `largestWin` starts 0 and only rises (≥0), `largestLoss` starts 0 and only falls (≤0). The bar accumulators feed the avg-bars metrics: `barsHeld += held` every trade (`:326`), `winBars += held` on a winner (`:311`), `lossBars += held` on a loser (`:317`).
 
-**Buy-&-hold** (`strategy-metrics.ts:319-340`): `base` = first closed trade's entry fill price (min `entryBar`, only if `entryPrice>0`), falling back to `bars[1].open` (first possible next-bar-open fill), or `bars[0].close` for a single bar; `last` = final bar's close. Guarded `base>0 && finite(last)` else all 0. `ret = last/base - 1`; `buyHoldReturnPercent = ret*100`; `buyHoldPnL = initial*ret`; `outperformance = report.netProfit - buyHoldPnL`. Note the entry-fill base **includes configured slippage**, whereas TV's "asset price" benchmark basis may exclude it — a documented parity caveat (`tradingview-strategy-report-metrics.md §1`); see §16.
+**R-multiple accumulation** (`strategy-metrics.ts:300-304`) rides the same loop: rows whose `initialRisk` is a finite number `> 0` (the broker's frozen planned-stop risk — see `strategy-broker.md` §5) contribute `t.profit / t.initialRisk` to `rMultipleSum` and increment `rMultipleTradeCount`; everything else (null/undefined, `0`, `NaN`, negative) is excluded rather than counted at 0R. `rMultipleExpectancy = sum / count`, **`null` when the count is 0** — no TradingView counterpart, and never derived from hindsight values like MAE/max drawdown. Like `expectancy`, the mean is **per ledger row** (a scale-out produces multiple rows of one logical trade, each weighted equally; a row's R itself is quantity-independent since both profit and risk are prorated by the row's qty).
 
-**Close-to-close phases** (`closeToClosePhases`, `strategy-metrics.ts:155-226`) — single forward pass over `equity[]`/`time[]` (all-zero `out` when `length < 2`):
+**Buy-&-hold** (`strategy-metrics.ts:331-352`): `base` = first closed trade's entry fill price (min `entryBar`, only if `entryPrice>0`), falling back to `bars[1].open` (first possible next-bar-open fill), or `bars[0].close` for a single bar; `last` = final bar's close. Guarded `base>0 && finite(last)` else all 0. `ret = last/base - 1`; `buyHoldReturnPercent = ret*100`; `buyHoldPnL = initial*ret`; `outperformance = report.netProfit - buyHoldPnL`. Note the entry-fill base **includes configured slippage**, whereas TV's "asset price" benchmark basis may exclude it — a documented parity caveat (`tradingview-strategy-report-metrics.md §1`); see §16.
 
-- **Per-bar MAX** (no phase completion): `maxRunup = max(maxRunup, v - runMin)`; `maxDrawdown = max(maxDrawdown, peak - v)` (`strategy-metrics.ts:189-191`).
-- **Drawdown phase** completes on recovery to the previous peak: push `peak - ddTrough` to `ddMag` (`strategy-metrics.ts:197`), and `(time[i]-peakT)/MS_PER_DAY` to `ddDays` when finite (`strategy-metrics.ts:198-199`); next run-up origin = the trough (`:200`).
-- **Run-up phase** (`pushRunup`, `strategy-metrics.ts:179-185`): only when `peak > runStart`, push `peak - runStart` and `(peakT - runStartT)/MS_PER_DAY`.
+**Close-to-close phases** (`closeToClosePhases`, `strategy-metrics.ts:160-231`) — single forward pass over `equity[]`/`time[]` (all-zero `out` when `length < 2`):
+
+- **Per-bar MAX** (no phase completion): `maxRunup = max(maxRunup, v - runMin)`; `maxDrawdown = max(maxDrawdown, peak - v)` (`strategy-metrics.ts:194-196`).
+- **Drawdown phase** completes on recovery to the previous peak: push `peak - ddTrough` to `ddMag` (`strategy-metrics.ts:202`), and `(time[i]-peakT)/MS_PER_DAY` to `ddDays` when finite (`strategy-metrics.ts:203-204`); next run-up origin = the trough (`:205`).
+- **Run-up phase** (`pushRunup`, `strategy-metrics.ts:184-190`): only when `peak > runStart`, push `peak - runStart` and `(peakT - runStartT)/MS_PER_DAY`.
 - **Trailing:** `if (!inDD) pushRunup()`. A trailing drawdown that never recovers is **excluded from averages** (only its MAX contribution counts).
 - Averages = `mean(a) = a.length ? Σ/len : 0`. Durations are calendar days; non-finite duration boundaries are skipped for duration averaging only (phase still counts toward magnitude averages).
 
@@ -931,7 +935,7 @@ Invariant (`strategy-broker.md:568-570`): any new mutable broker field MUST join
 - Whether `avg_*_percent` (equal-weight mean of per-trade return ratios) matches TV's "Avg Trade %" (some TV metrics weight by capital).
 - Whether `percent` commission should be charged on the pre- or post-slippage price (piner uses post-slippage for stops/trailing).
 - Whether the `max_intraday_loss` percent denominator (day's max equity) exactly matches TV's documented behavior; whether `allow_entry_in` and `max_position_size` are applied identically by TV (reversal blocking; whether the size cap also applies to raw `strategy.order`).
-- The `cagrYears` bar-count vs interval-count off-by-one (`strategy-metrics.ts:238` vs `:269`); asymmetric zero-variance handling of Sharpe (0) vs Sortino (Infinity); `riskFreeRate` applied to Sharpe/Sortino but not CAGR/Calmar.
+- The `cagrYears` bar-count vs interval-count off-by-one (`strategy-metrics.ts:243` vs `:269`); asymmetric zero-variance handling of Sharpe (0) vs Sortino (Infinity); `riskFreeRate` applied to Sharpe/Sortino but not CAGR/Calmar.
 - Confirm downstream serialization captures the final-bar equity from the curve rather than expecting it in the report.
 
 ---

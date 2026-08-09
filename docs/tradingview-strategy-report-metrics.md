@@ -14,6 +14,11 @@ whether/where the metric exists in this engine:
 
 This is a documentation reference, not a coverage audit — "not implemented"
 below means "no field currently surfaces this," not a commitment to add it.
+Piner also ships report analytics with **no TradingView counterpart** — e.g.
+`rMultipleExpectancy`/`rMultipleTradeCount` and the per-row
+`initialRisk`/`rMultiple` fields (planned-stop risk normalization, see
+`strategy-broker.md` §5/§7.1) — which are deliberately absent from the mapping
+below.
 
 ## 1. Capital, PnL & benchmark
 

@@ -56,6 +56,11 @@ export interface StrategyMetrics {
   exposurePercent: number;
   /** Expectancy: mean closed-trade profit (TradingView's "avg trade"). */
   expectancy: number;
+  /** Mean net P&L / immutable initial risk across trades with a valid protective
+   *  stop. Null when no closed trade has initial-risk data. */
+  rMultipleExpectancy: number | null;
+  /** Closed-trade rows included in rMultipleExpectancy. */
+  rMultipleTradeCount: number;
   maxConsecutiveWins: number;
   maxConsecutiveLosses: number;
   /** Largest single-trade profit (≥ 0) and loss (≤ 0). */
@@ -276,7 +281,9 @@ export function computeStrategyMetrics(
   // ── trade-ledger stats ─
   const trades = report.closedTrades;
   const expectancy = trades.length ? report.netProfit / trades.length : 0;
-  let maxConsecutiveWins = 0,
+  let rMultipleSum = 0,
+    rMultipleTradeCount = 0,
+    maxConsecutiveWins = 0,
     maxConsecutiveLosses = 0,
     winStreak = 0,
     lossStreak = 0,
@@ -290,6 +297,11 @@ export function computeStrategyMetrics(
     winBars = 0,
     lossBars = 0;
   for (const t of trades) {
+    const initialRisk = t.initialRisk;
+    if (typeof initialRisk === 'number' && Number.isFinite(initialRisk) && initialRisk > 0) {
+      rMultipleSum += t.profit / initialRisk;
+      rMultipleTradeCount++;
+    }
     const held = t.exitBar - t.entryBar;
     if (t.profit > 0) {
       winStreak++;
@@ -351,6 +363,8 @@ export function computeStrategyMetrics(
     exposurePercent:
       report.barsProcessed > 0 ? (report.barsInMarket / report.barsProcessed) * 100 : 0,
     expectancy,
+    rMultipleExpectancy: rMultipleTradeCount > 0 ? rMultipleSum / rMultipleTradeCount : null,
+    rMultipleTradeCount,
     maxConsecutiveWins,
     maxConsecutiveLosses,
     largestWin,
