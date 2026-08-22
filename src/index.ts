@@ -31,6 +31,15 @@ export { Engine } from './engine/engine.js';
 export type { RunOptions, EngineOptions } from './engine/engine.js';
 export { Driver } from './engine/driver.js';
 export type { ScriptFn } from './engine/driver.js';
+export { HistoricalTailRunner, HistoricalReplayCancelledError } from './engine/historical-tail.js';
+export type {
+  HistoricalTailAsyncOptions,
+  HistoricalTailRunContext,
+  HistoricalTailRunKind,
+  HistoricalTailRunReason,
+  HistoricalTailRunResult,
+  HistoricalTailRunnerOptions,
+} from './engine/historical-tail.js';
 export { ArrayFeed } from './engine/feed.js';
 export type { DataFeed, Bar, TickHandler } from './engine/feed.js';
 
@@ -63,7 +72,7 @@ export {
   DEFAULT_LOOP_ITERATION_BUDGET,
   ExecutionBudgetError,
 } from './runtime/context.js';
-export type { RollbackSnapshot } from './runtime/context.js';
+export type { HistoricalCheckpoint, RollbackSnapshot } from './runtime/context.js';
 export { SeriesStore } from './runtime/series.js';
 export { Ta } from './runtime/builtins/ta.js';
 export { ArrayNs } from './runtime/builtins/array.js';

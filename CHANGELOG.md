@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0]
+
+### Added
+
+- **Persistent historical-tail execution** — `HistoricalTailRunner` preserves
+  Pine historical semantics while replaying safe final-bar revisions through
+  `Driver.replayHistoricalTail()`. Structural changes, strategies,
+  `request.security`, input/context changes, and unsupported cases remain
+  conservative full-history fallbacks. Both synchronous and time-sliced APIs
+  support cancellation and generation-safe publication.
+- **Historical replay observability and benchmarking** — exported replay result
+  reasons, reusable historical checkpoints, and a focused tail benchmark make
+  host scheduling decisions measurable without substituting realtime
+  `onTick()` semantics.
+
+### Fixed
+
+- Historical checkpoints now clone `var`, `varip`, miscellaneous runtime state,
+  and retained object-valued series history as one graph, preserving aliases
+  and making repeated restore/replay safe.
+- Failed suffix execution transactionally restores the previously committed
+  outputs, drawings, and runtime state before rethrowing the original error.
+- Historical run binding now matches `Engine` for validated `mintick`, Bar
+  Magnifier timeframe mapping, and cloned injected magnifier datasets.
+- Bar and input comparisons preserve JavaScript numeric semantics: signed zero
+  remains distinct, repeated `NaN` compares equal, and infinities are retained.
+- Tail truncation clears stale numeric/object series writes and output channels,
+  including declarations introduced only by a discarded suffix.
+
 ## [0.12.0]
 
 ### Added
@@ -642,6 +671,7 @@ Initial release: clean-room Pine Script v6 engine. `compile(src)` lexes → pars
 → analyzes → emits JS and an interpreter oracle, cross-checked for identical
 output. Real indicators (SMA/EMA cross, RSI, Bollinger, ATR, …) run end-to-end.
 
+[0.13.0]: https://github.com/heyphat/piner/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/heyphat/piner/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/heyphat/piner/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/heyphat/piner/compare/v0.10.0...v0.11.0

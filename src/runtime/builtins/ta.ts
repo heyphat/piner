@@ -32,6 +32,132 @@ const emaStep = (s: { prev: number; seeded: boolean }, x: number, len: number): 
   return s.prev;
 };
 
+type ExtremePoint = { index: number; value: number };
+type RollingExtremeState = {
+  length: number;
+  index: number;
+  ring: ExtremePoint[];
+  ringHead: number;
+  ringCount: number;
+  deque: ExtremePoint[];
+  dequeHead: number;
+};
+
+type ExtremeWindow = {
+  length: number;
+  valueReady: boolean;
+  offsetReady: boolean;
+};
+
+const rollingExtremeState = (): RollingExtremeState => ({
+  length: 0,
+  index: -1,
+  ring: [],
+  ringHead: 0,
+  ringCount: 0,
+  deque: [],
+  dequeHead: 0,
+});
+
+function retainedExtremePoints(state: RollingExtremeState): ExtremePoint[] {
+  const points: ExtremePoint[] = [];
+  for (let offset = 0; offset < state.ringCount; offset++) {
+    points.push(state.ring[(state.ringHead + offset) % state.ring.length]);
+  }
+  return points;
+}
+
+function rebuildExtremeWindow(state: RollingExtremeState, length: number, highest: boolean): void {
+  const retained = length === 0 ? [] : retainedExtremePoints(state).slice(-length);
+  state.length = length;
+  state.ring = retained;
+  state.ringHead = 0;
+  state.ringCount = retained.length;
+  state.deque = [];
+  state.dequeHead = 0;
+  for (const point of retained) {
+    if (!isNum(point.value)) continue;
+    while (state.deque.length > 0) {
+      const previous = state.deque[state.deque.length - 1];
+      if (highest ? previous.value > point.value : previous.value < point.value) break;
+      state.deque.pop();
+    }
+    state.deque.push(point);
+  }
+}
+
+/**
+ * Preserve the former scanning implementation's observable behavior outside
+ * Pine's positive-integer length contract. A NaN length retained every prior
+ * point and emitted a value extrema (but no bars offset); fractional/zero and
+ * infinite lengths retained their legacy window while remaining unready.
+ */
+function extremeWindow(state: RollingExtremeState, rawLength: number): ExtremeWindow {
+  // Compiled Pine represents `na` with an object sentinel. Numeric coercion
+  // matches the comparisons performed by the former scanning implementation.
+  const lengthValue = Number(rawLength);
+  if (Number.isNaN(lengthValue)) {
+    return { length: state.ringCount + 1, valueReady: true, offsetReady: false };
+  }
+  if (lengthValue === Infinity) {
+    return { length: state.ringCount + 1, valueReady: false, offsetReady: false };
+  }
+  if (!Number.isFinite(lengthValue) || lengthValue <= 0) {
+    return { length: 0, valueReady: false, offsetReady: false };
+  }
+  const length = Math.trunc(lengthValue);
+  const ready = length === lengthValue;
+  return { length, valueReady: ready, offsetReady: ready };
+}
+
+function pushExtreme(
+  state: RollingExtremeState,
+  src: number,
+  rawLength: number,
+  highest: boolean,
+): { value: number; offset: number } {
+  const window = extremeWindow(state, rawLength);
+  const { length } = window;
+  if (state.length !== length) rebuildExtremeWindow(state, length, highest);
+
+  const point = { index: ++state.index, value: isNum(src) ? src : NaN };
+  if (length > 0) {
+    if (state.ringCount < length) {
+      state.ring.push(point);
+      state.ringCount++;
+    } else {
+      state.ring[state.ringHead] = point;
+      state.ringHead = (state.ringHead + 1) % length;
+    }
+  }
+
+  if (isNum(point.value)) {
+    while (state.deque.length > state.dequeHead) {
+      const previous = state.deque[state.deque.length - 1];
+      if (highest ? previous.value > point.value : previous.value < point.value) break;
+      state.deque.pop(); // equality drops the older point: ties resolve most-recent
+    }
+    state.deque.push(point);
+  }
+  const oldest = state.index - length + 1;
+  while (state.dequeHead < state.deque.length && state.deque[state.dequeHead].index < oldest) {
+    state.dequeHead++;
+  }
+  if (state.dequeHead > 64 && state.dequeHead * 2 > state.deque.length) {
+    state.deque = state.deque.slice(state.dequeHead);
+    state.dequeHead = 0;
+  }
+
+  if (state.ringCount < length || state.dequeHead >= state.deque.length) {
+    return { value: NaN, offset: NaN };
+  }
+  const extreme = state.deque[state.dequeHead];
+  return {
+    value: window.valueReady ? extreme.value : NaN,
+    offset: window.offsetReady ? extreme.index - state.index : NaN,
+  };
+}
+
 export class Ta {
   host!: TaHost;
   private state = new Map<number, any>();
@@ -164,44 +290,18 @@ export class Ta {
   // count toward warmup) but are skipped when taking the extreme. sma/stdev differ
   // deliberately: they require `len` valid summands before emitting.
   highest(src: number, len: number, site: number): number {
-    const s = this.st(site, () => ({ buf: [] as number[] }));
-    s.buf.push(isNum(src) ? src : NaN);
-    while (s.buf.length > len) s.buf.shift();
-    if (s.buf.length < len) return NaN;
-    let m = -Infinity;
-    for (const v of s.buf) if (isNum(v) && v > m) m = v;
-    return m === -Infinity ? NaN : m;
+    return pushExtreme(this.st(site, rollingExtremeState), src, len, true).value;
   }
   lowest(src: number, len: number, site: number): number {
-    const s = this.st(site, () => ({ buf: [] as number[] }));
-    s.buf.push(isNum(src) ? src : NaN);
-    while (s.buf.length > len) s.buf.shift();
-    if (s.buf.length < len) return NaN;
-    let m = Infinity;
-    for (const v of s.buf) if (isNum(v) && v < m) m = v;
-    return m === Infinity ? NaN : m;
+    return pushExtreme(this.st(site, rollingExtremeState), src, len, false).value;
   }
   /** Offset (≤0) to the highest `src` over the last `len` bars; ties → most recent. */
   highestbars(src: number, len: number, site: number): number {
-    const s = this.st(site, () => ({ buf: [] as number[] }));
-    s.buf.push(isNum(src) ? src : NaN);
-    while (s.buf.length > len) s.buf.shift();
-    if (s.buf.length < len) return NaN;
-    let idx = -1;
-    for (let i = 0; i < s.buf.length; i++)
-      if (isNum(s.buf[i]) && (idx < 0 || s.buf[i] >= s.buf[idx])) idx = i;
-    return idx < 0 ? NaN : idx - (len - 1);
+    return pushExtreme(this.st(site, rollingExtremeState), src, len, true).offset;
   }
   /** Offset (≤0) to the lowest `src` over the last `len` bars; ties → most recent. */
   lowestbars(src: number, len: number, site: number): number {
-    const s = this.st(site, () => ({ buf: [] as number[] }));
-    s.buf.push(isNum(src) ? src : NaN);
-    while (s.buf.length > len) s.buf.shift();
-    if (s.buf.length < len) return NaN;
-    let idx = -1;
-    for (let i = 0; i < s.buf.length; i++)
-      if (isNum(s.buf[i]) && (idx < 0 || s.buf[i] <= s.buf[idx])) idx = i;
-    return idx < 0 ? NaN : idx - (len - 1);
+    return pushExtreme(this.st(site, rollingExtremeState), src, len, false).offset;
   }
   /** Pearson correlation of `a` and `b` over the last `len` bars. */
   correlation(a: number, b: number, len: number, site: number): number {

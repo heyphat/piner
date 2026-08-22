@@ -138,6 +138,7 @@ describe('SeriesStore', () => {
     expect(s.committedBars).toBe(2);
     s.truncateTo(1);
     expect(s.committedBars).toBe(1);
+    expect(s.get(slot, 0)).toBe(2); // legacy cursor-only behavior retains the provisional slot
     s.set(slot, 99); // overwrite bar index 1
     expect(s.get(slot, 0)).toBe(99);
     expect(s.get(slot, 1)).toBe(1);

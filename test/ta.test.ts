@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import { Ta } from '../src/runtime/builtins/ta.js';
+import { NA } from '../src/runtime/series.js';
 
 /** Drive a single-arg stateful ta fn over a sequence at one call site. */
 function run(fn: (v: number) => number, seq: number[]): number[] {
@@ -213,5 +214,72 @@ describe('ta call-site independence & snapshot/restore', () => {
     ta.restore(snap);
     const b = ta.sma(4, 3, 0); // same input from same restored state
     expect(b).toBe(a);
+  });
+});
+
+describe('ta rolling extrema deque semantics', () => {
+  it('highestbars/lowestbars resolve ties to the most recent bar', () => {
+    const ta = new Ta();
+    const highs = [5, 7, 7].map((value) => ta.highestbars(value, 3, 20));
+    const lows = [2, 1, 1].map((value) => ta.lowestbars(value, 3, 21));
+    expect(highs[2]).toBe(0);
+    expect(lows[2]).toBe(0);
+  });
+
+  it('skips na values after bar-count warmup and returns na for an all-na window', () => {
+    const ta = new Ta();
+    expect(ta.highest(NaN, 3, 22)).toBeNaN();
+    expect(ta.highest(4, 3, 22)).toBeNaN();
+    expect(ta.highest(2, 3, 22)).toBe(4);
+    expect(ta.lowest(NaN, 2, 23)).toBeNaN();
+    expect(ta.lowest(NaN, 2, 23)).toBeNaN();
+  });
+
+  it('preserves the prior implementation warmup behavior when length grows', () => {
+    const ta = new Ta();
+    expect(ta.highest(1, 2, 24)).toBeNaN();
+    expect(ta.highest(3, 2, 24)).toBe(3);
+    expect(ta.highest(2, 4, 24)).toBeNaN();
+    expect(ta.highest(8, 4, 24)).toBe(8);
+  });
+
+  it('preserves scanner behavior for nonstandard lengths without preallocating the window', () => {
+    const ta = new Ta();
+    const values = [5, 7, 4, 8, 2, 6];
+    const lengths = [NA as unknown as number, 2, 2.5, 0, Infinity, 2];
+
+    const highs = values.map((value, index) => ta.highest(value, lengths[index], 27));
+    const lows = values.map((value, index) => ta.lowest(value, lengths[index], 28));
+    const highOffsets = values.map((value, index) => ta.highestbars(value, lengths[index], 29));
+    const lowOffsets = values.map((value, index) => ta.lowestbars(value, lengths[index], 30));
+
+    expect(highs).toEqual([5, 7, NaN, NaN, NaN, 6]);
+    expect(lows).toEqual([5, 5, NaN, NaN, NaN, 2]);
+    expect(highOffsets).toEqual([NaN, 0, NaN, NaN, NaN, 0]);
+    expect(lowOffsets).toEqual([NaN, -1, NaN, NaN, NaN, -1]);
+
+    const huge = new Ta();
+    expect(huge.highest(1, Number.MAX_SAFE_INTEGER, 31)).toBeNaN();
+    expect(huge.highest(2, NaN, 31)).toBe(2);
+  });
+
+  it('matches a scanning oracle over a long fixed window', () => {
+    const ta = new Ta();
+    const values = Array.from({ length: 2_000 }, (_, index) =>
+      index % 17 === 0 ? NaN : Math.sin(index / 7) * 100,
+    );
+    const length = 127;
+    values.forEach((value, index) => {
+      const window = values.slice(Math.max(0, index - length + 1), index + 1);
+      const valid = window.filter((item) => !Number.isNaN(item));
+      const expectedHigh = window.length < length || valid.length === 0 ? NaN : Math.max(...valid);
+      const expectedLow = window.length < length || valid.length === 0 ? NaN : Math.min(...valid);
+      const high = ta.highest(value, length, 25);
+      const low = ta.lowest(value, length, 26);
+      if (Number.isNaN(expectedHigh)) expect(high).toBeNaN();
+      else expect(high).toBe(expectedHigh);
+      if (Number.isNaN(expectedLow)) expect(low).toBeNaN();
+      else expect(low).toBe(expectedLow);
+    });
   });
 });
