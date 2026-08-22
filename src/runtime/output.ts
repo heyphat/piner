@@ -89,7 +89,28 @@ export interface SecurityRequest {
   lowerTf: boolean;
 }
 
+function truncateSparse<T>(values: T[], fromBar: number): void {
+  let length = Math.min(values.length, fromBar);
+  while (length > 0 && !(length - 1 in values)) length -= 1;
+  values.length = length;
+}
+
 export class OutputCollector {
+  private currentBar = 0;
+  private readonly plotFirstSeen = new Map<number, number>();
+  private readonly markerFirstSeen = new Map<number, number>();
+  private readonly candleFirstSeen = new Map<number, number>();
+  private readonly hlineFirstSeen = new Map<number, number>();
+  private readonly fillFirstSeen = new Map<number, number>();
+  private readonly gradientFirstSeen = new Map<number, number>();
+  private readonly barColorFirstSeen = new Map<number, number>();
+  private readonly bgColorFirstSeen = new Map<number, number>();
+  private readonly securityFirstSeen = new Map<string, number>();
+
+  beginBar(barIndex: number): void {
+    this.currentBar = barIndex;
+  }
+
   readonly plots = new Map<number, PlotSeries>();
   readonly markers = new Map<number, MarkerSeries>();
   readonly candles = new Map<number, CandleSeries>();
@@ -99,6 +120,7 @@ export class OutputCollector {
   /** request.security[_lower_tf] data dependencies (deduped), for host-side fetch + inject. */
   readonly securityRequests: SecurityRequest[] = [];
   recordSecurityRequest(symbol: string, timeframe: string, lowerTf: boolean): void {
+    const key = `${symbol}\u0000${timeframe}\u0000${lowerTf ? '1' : '0'}`;
     if (
       this.securityRequests.some(
         (r) => r.symbol === symbol && r.timeframe === timeframe && r.lowerTf === lowerTf,
@@ -106,6 +128,7 @@ export class OutputCollector {
     ) {
       return;
     }
+    this.securityFirstSeen.set(key, this.currentBar);
     this.securityRequests.push({ symbol, timeframe, lowerTf });
   }
   /** Per-bar bar coloring layers (barcolor), keyed by call-site id. */
@@ -115,7 +138,10 @@ export class OutputCollector {
 
   // ── plot ──────────────────────────────────────────────────
   declarePlot(id: number, title: string, options: Record<string, unknown> = {}): void {
-    if (!this.plots.has(id)) this.plots.set(id, { id, title, data: [], colors: [], options });
+    if (!this.plots.has(id)) {
+      this.plotFirstSeen.set(id, this.currentBar);
+      this.plots.set(id, { id, title, data: [], colors: [], options });
+    }
   }
   plot(id: number, bar: number, value: number, color?: string | null): void {
     const s = this.plots.get(id);
@@ -132,7 +158,10 @@ export class OutputCollector {
     location: string,
     glyph: string,
   ): void {
-    if (!this.markers.has(id)) this.markers.set(id, { id, title, kind, location, glyph, data: [] });
+    if (!this.markers.has(id)) {
+      this.markerFirstSeen.set(id, this.currentBar);
+      this.markers.set(id, { id, title, kind, location, glyph, data: [] });
+    }
   }
   marker(id: number, bar: number, on: boolean, point: MarkerPoint): void {
     const s = this.markers.get(id);
@@ -141,8 +170,10 @@ export class OutputCollector {
 
   // ── candle overlays (plotcandle / plotbar) ────────────────
   declareCandle(id: number, title: string): void {
-    if (!this.candles.has(id))
+    if (!this.candles.has(id)) {
+      this.candleFirstSeen.set(id, this.currentBar);
       this.candles.set(id, { id, title, data: [], colors: [], wickColors: [], borderColors: [] });
+    }
   }
   candle(
     id: number,
@@ -162,10 +193,16 @@ export class OutputCollector {
 
   // ── hline / fill ──────────────────────────────────────────
   hline(id: number, price: number, title: string): void {
-    if (!this.hlines.has(id)) this.hlines.set(id, { id, price, title });
+    if (!this.hlines.has(id)) {
+      this.hlineFirstSeen.set(id, this.currentBar);
+      this.hlines.set(id, { id, price, title });
+    }
   }
   declareFill(id: number, plot1: number, plot2: number, title: string, color: string | null): void {
-    if (!this.fills.has(id)) this.fills.set(id, { id, plot1, plot2, title, color, colors: [] });
+    if (!this.fills.has(id)) {
+      this.fillFirstSeen.set(id, this.currentBar);
+      this.fills.set(id, { id, plot1, plot2, title, color, colors: [] });
+    }
   }
   fillColor(id: number, bar: number, color: string | null): void {
     const s = this.fills.get(id);
@@ -181,7 +218,10 @@ export class OutputCollector {
   ): void {
     const s = this.fills.get(id);
     if (!s) return;
-    if (!s.gradient) s.gradient = { topValue: [], bottomValue: [], topColor: [], bottomColor: [] };
+    if (!s.gradient) {
+      this.gradientFirstSeen.set(id, this.currentBar);
+      s.gradient = { topValue: [], bottomValue: [], topColor: [], bottomColor: [] };
+    }
     s.gradient.topValue[bar] = topValue;
     s.gradient.bottomValue[bar] = bottomValue;
     s.gradient.topColor[bar] = topColor;
@@ -191,13 +231,111 @@ export class OutputCollector {
   // ── bar / background coloring ─────────────────────────────
   barcolor(id: number, bar: number, color: string | null): void {
     let layer = this.barColors.get(id);
-    if (!layer) this.barColors.set(id, (layer = []));
+    if (!layer) {
+      this.barColorFirstSeen.set(id, this.currentBar);
+      this.barColors.set(id, (layer = []));
+    }
     layer[bar] = color;
   }
   bgcolor(id: number, bar: number, color: string | null): void {
     let layer = this.bgColors.get(id);
-    if (!layer) this.bgColors.set(id, (layer = []));
+    if (!layer) {
+      this.bgColorFirstSeen.set(id, this.currentBar);
+      this.bgColors.set(id, (layer = []));
+    }
     layer[bar] = color;
+  }
+
+  /** Discard every output contribution at or after `fromBar`. */
+  truncateFrom(fromBar: number): void {
+    for (const [id, plot] of [...this.plots]) {
+      if ((this.plotFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.plots.delete(id);
+        this.plotFirstSeen.delete(id);
+      } else {
+        truncateSparse(plot.data, fromBar);
+        truncateSparse(plot.colors, fromBar);
+      }
+    }
+    for (const [id, marker] of [...this.markers]) {
+      if ((this.markerFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.markers.delete(id);
+        this.markerFirstSeen.delete(id);
+      } else {
+        truncateSparse(marker.data, fromBar);
+      }
+    }
+    for (const [id, candle] of [...this.candles]) {
+      if ((this.candleFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.candles.delete(id);
+        this.candleFirstSeen.delete(id);
+      } else {
+        truncateSparse(candle.data, fromBar);
+        truncateSparse(candle.colors, fromBar);
+        truncateSparse(candle.wickColors, fromBar);
+        truncateSparse(candle.borderColors, fromBar);
+      }
+    }
+    for (const [id] of [...this.hlines]) {
+      if ((this.hlineFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.hlines.delete(id);
+        this.hlineFirstSeen.delete(id);
+      }
+    }
+    for (const [id, fill] of [...this.fills]) {
+      if ((this.fillFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.fills.delete(id);
+        this.fillFirstSeen.delete(id);
+        this.gradientFirstSeen.delete(id);
+        continue;
+      }
+      truncateSparse(fill.colors, fromBar);
+      if (fill.gradient) {
+        if ((this.gradientFirstSeen.get(id) ?? 0) >= fromBar) {
+          delete fill.gradient;
+          this.gradientFirstSeen.delete(id);
+        } else {
+          truncateSparse(fill.gradient.topValue, fromBar);
+          truncateSparse(fill.gradient.bottomValue, fromBar);
+          truncateSparse(fill.gradient.topColor, fromBar);
+          truncateSparse(fill.gradient.bottomColor, fromBar);
+        }
+      }
+    }
+    for (const [id, colors] of [...this.barColors]) {
+      if ((this.barColorFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.barColors.delete(id);
+        this.barColorFirstSeen.delete(id);
+      } else {
+        truncateSparse(colors, fromBar);
+      }
+    }
+    for (const [id, colors] of [...this.bgColors]) {
+      if ((this.bgColorFirstSeen.get(id) ?? 0) >= fromBar) {
+        this.bgColors.delete(id);
+        this.bgColorFirstSeen.delete(id);
+      } else {
+        truncateSparse(colors, fromBar);
+      }
+    }
+
+    let alertWrite = 0;
+    for (const event of this.alerts) {
+      if (event.bar < fromBar) this.alerts[alertWrite++] = event;
+    }
+    this.alerts.length = alertWrite;
+
+    let securityWrite = 0;
+    for (const request of this.securityRequests) {
+      const key = `${request.symbol}\u0000${request.timeframe}\u0000${request.lowerTf ? '1' : '0'}`;
+      if ((this.securityFirstSeen.get(key) ?? 0) < fromBar) {
+        this.securityRequests[securityWrite++] = request;
+      } else {
+        this.securityFirstSeen.delete(key);
+      }
+    }
+    this.securityRequests.length = securityWrite;
+    this.currentBar = fromBar;
   }
 
   alert(bar: number, message: string): void {

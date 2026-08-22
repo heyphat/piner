@@ -10,7 +10,11 @@
  * only final OHLC — is exactly what produces repainting, with no special-casing.
  */
 
-import type { ExecutionContext, RollbackSnapshot } from '../runtime/context.js';
+import type {
+  ExecutionContext,
+  HistoricalCheckpoint,
+  RollbackSnapshot,
+} from '../runtime/context.js';
 import { BuiltinSlot } from '../runtime/context.js';
 import { historicalBarState, realtimeBarState } from '../runtime/barstate.js';
 import {
@@ -31,6 +35,7 @@ export class Driver {
   /** Number of confirmed bars; the realtime bar rolls back to this length. */
   private committed = 0;
   private snapshot: RollbackSnapshot | null = null;
+  private historicalTailCheckpoint: HistoricalCheckpoint | null = null;
   /** True once the open realtime bar has received its first tick. */
   private realtimeBarOpen = false;
   /** Bars bound by prepareHistorical(), consumed one at a time by stepHistorical(). */
@@ -78,9 +83,45 @@ export class Driver {
     // runHistorical() also defends direct Driver callers that bypass Engine.
     this.discardHistoricalPreparation();
     this.prepareHistoricalRun(bars);
-    for (let i = 0; i < bars.length; i++) this.historicalBar(bars, i);
+    this.historicalTailCheckpoint = bars.length === 0 ? this.$.snapshotHistorical(0) : null;
+    for (let i = 0; i < bars.length; i++) {
+      if (i === bars.length - 1) this.historicalTailCheckpoint = this.$.snapshotHistorical(i);
+      this.historicalBar(bars, i);
+    }
     // Capture state as of the last confirmed bar so realtime ticks can roll back.
     this.snapshot = this.$.snapshotMutable();
+  }
+
+  /**
+   * Restore the retained prefix and replay a historical suffix against the full
+   * new dataset. Every bar uses historical barstate; this is intentionally not
+   * the realtime onTick path.
+   */
+  replayHistoricalTail(bars: Bar[], fromIndex: number): boolean {
+    const checkpoint = this.historicalTailCheckpoint;
+    if (
+      !checkpoint ||
+      checkpoint.committedBars !== fromIndex ||
+      fromIndex < 0 ||
+      fromIndex >= bars.length
+    ) {
+      return false;
+    }
+
+    this.discardHistoricalPreparation();
+    this.prepareHistoricalRun(bars);
+    this.$.restoreHistorical(checkpoint);
+    this.committed = fromIndex;
+    this.realtimeBarOpen = false;
+
+    let nextCheckpoint: HistoricalCheckpoint | null = null;
+    for (let i = fromIndex; i < bars.length; i++) {
+      if (i === bars.length - 1) nextCheckpoint = this.$.snapshotHistorical(i);
+      this.historicalBar(bars, i);
+    }
+    this.historicalTailCheckpoint = nextCheckpoint;
+    this.snapshot = this.$.snapshotMutable();
+    return true;
   }
 
   /**
@@ -95,13 +136,18 @@ export class Driver {
     // Also defend direct Driver callers: failed validation cannot expose stale work.
     this.discardHistoricalPreparation();
     this.prepareHistoricalRun(bars);
+    this.historicalTailCheckpoint = bars.length === 0 ? this.$.snapshotHistorical(0) : null;
     this.pending = bars;
+    if (bars.length === 0) this.snapshot = this.$.snapshotMutable();
   }
 
   /** Execute the next prepared historical bar. Returns false when exhausted. */
   stepHistorical(): boolean {
     const bars = this.pending;
     if (!bars || this.stepIdx >= bars.length) return false;
+    if (this.stepIdx === bars.length - 1) {
+      this.historicalTailCheckpoint = this.$.snapshotHistorical(this.stepIdx);
+    }
     this.historicalBar(bars, this.stepIdx++);
     // After the last bar, capture the rollback baseline exactly as runHistorical()
     // does, so a switch to realtime ticks behaves identically.
@@ -200,7 +246,7 @@ export class Driver {
         if (!finalUnlessPoc || broker.settings.processOrdersOnClose) snap ??= $.snapshotMutable(); // bar-start baseline (before any main() ran)
         if (executed) {
           // the historical analog of the realtime rollback: varip + broker persist
-          $.series.truncateTo(this.committed);
+          $.series.rewindTo(this.committed);
           $.restoreMutableExceptStrategy(snap!);
           $.series.beginBar();
           this.setBuiltins(bar);
@@ -265,7 +311,7 @@ export class Driver {
     // process_orders_on_close is a BAR-CLOSE pass, not a speculative-update pass.
     const closeEvents = isClose ? $.onStrategyBarClose() : 0;
     if (replayAfterClose && closeEvents > 0) {
-      $.series.truncateTo(this.committed);
+      $.series.rewindTo(this.committed);
       $.restoreMutableExceptStrategy(replaySnapshot!);
       $.series.beginBar();
       this.setBuiltins(tick);
@@ -291,13 +337,14 @@ export class Driver {
     // Realtime-only usage (no runHistorical) still needs a baseline to roll back
     // to — capture the pre-run state on the first tick.
     if (!this.snapshot) this.snapshot = $.snapshotMutable();
-    $.series.truncateTo(this.committed); // history slots
+    $.series.rewindTo(this.committed); // history slots
     $.restoreMutable(this.snapshot); // ta/broker state + var store (varip exempt)
   }
 
   private beginBar(bar: Bar, idx: number): void {
     const $ = this.$;
     $.idx = idx;
+    $.out.beginBar(idx);
     $.execTick++;
     $.resetLoopBudget();
     $.series.beginBar();

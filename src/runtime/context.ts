@@ -5,7 +5,7 @@
  * semantics by construction.
  */
 
-import { SeriesStore, NA, isNa } from './series.js';
+import { SeriesStore, NA, isNa, type SeriesObjectHistorySnapshot } from './series.js';
 import { Ta } from './builtins/ta.js';
 import { OutputCollector } from './output.js';
 import { MathNs } from './builtins/math.js';
@@ -205,6 +205,21 @@ export interface RollbackSnapshot {
   strategy: unknown;
   /** Alerts are append-only; a rolled-back tick's alerts must be discarded. */
   alertCount: number;
+}
+
+/** State before a replayable historical suffix. Unlike realtime rollback, varip
+ * and execTick are restored so replay is indistinguishable from a fresh run. */
+export interface HistoricalCheckpoint {
+  committedBars: number;
+  execTick: number;
+  ta: ReturnType<Ta['snapshot']>;
+  vars: Map<number, unknown>;
+  varips: Map<number, unknown>;
+  misc: Map<number, unknown>;
+  /** Retained object-series prefix, cloned in the same graph as mutable stores. */
+  seriesObjects: SeriesObjectHistorySnapshot;
+  draw: ReturnType<DrawingPool['snapshot']>;
+  strategy: unknown;
 }
 
 /** na (NaN) propagates; comparisons with na yield false (v6, §4.5). */
@@ -1235,6 +1250,42 @@ export class ExecutionContext {
   }
 
   // ── rollback support ──────────────────────────────────────
+  snapshotHistorical(committedBars = this.series.committedBars): HistoricalCheckpoint {
+    const graph = structuredClone({
+      vars: this.vars,
+      varips: this.varips,
+      misc: this.misc,
+      seriesObjects: this.series.snapshotHistoricalObjects(committedBars),
+    });
+    return {
+      committedBars,
+      execTick: this.execTick,
+      ta: this.ta.snapshot(),
+      ...graph,
+      draw: this.drawPool.snapshot(),
+      strategy: this.strategyBroker.snapshot(),
+    };
+  }
+
+  restoreHistorical(checkpoint: HistoricalCheckpoint): void {
+    const graph = structuredClone({
+      vars: checkpoint.vars,
+      varips: checkpoint.varips,
+      misc: checkpoint.misc,
+      seriesObjects: checkpoint.seriesObjects,
+    });
+    this.series.restoreHistoricalObjects(checkpoint.committedBars, graph.seriesObjects);
+    this.ta.restore(checkpoint.ta);
+    this.vars = graph.vars;
+    this.varips = graph.varips;
+    this.misc = graph.misc;
+    this.drawPool.restore(checkpoint.draw);
+    this.strategyBroker.restore(checkpoint.strategy);
+    this.out.truncateFrom(checkpoint.committedBars);
+    this.execTick = checkpoint.execTick;
+    this.invalidateSecurityCaches();
+  }
+
   snapshotMutable(): RollbackSnapshot {
     // Deep-clone: var values may be reference objects (arrays/collections), and a
     // developing realtime tick must not mutate the committed snapshot.
